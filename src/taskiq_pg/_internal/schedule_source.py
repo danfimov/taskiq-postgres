@@ -18,7 +18,10 @@ class BasePostgresScheduleSource(ScheduleSource, DsnHelper, abc.ABC):
 
         Sets up a scheduler source that stores scheduled tasks in a PostgreSQL database.
         This scheduler source manages task schedules, allowing for persistent storage and retrieval of scheduled tasks
-        across application restarts.
+        across application restarts. Stored schedules are never deleted on startup.
+
+        Schedules declared in task labels are not read by this source: use taskiq's `LabelScheduleSource`
+        alongside it for them.
 
         Args:
             dsn: PostgreSQL connection string
@@ -27,4 +30,4 @@ class BasePostgresScheduleSource(ScheduleSource, DsnHelper, abc.ABC):
         """
         self._dsn: tp.Final[str | tp.Callable[[], str]] = dsn
         self._table_name: tp.Final[str] = table_name
-        self._connect_kwargs: tp.Final[tp.Any] = connect_kwargs
+        self._connect_kwargs: tp.Final[dict[str, tp.Any]] = connect_kwargs
