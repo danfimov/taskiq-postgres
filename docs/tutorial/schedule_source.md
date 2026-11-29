@@ -81,7 +81,6 @@ You can also add schedules in runtime using `add_schedule` method of the schedul
       await schedule_source.add_schedule(ScheduledTask(...))
   ```
 
-Schedules stored in the database are never deleted on startup — they survive restarts.
 One-shot (`time`) schedules are removed automatically after they fire.
 
 ## Using multiple schedules
