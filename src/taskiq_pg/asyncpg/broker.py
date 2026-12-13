@@ -12,10 +12,10 @@ from taskiq_pg._internal.broker import (
     POLL_NOW,
     SCHEMA_STATUS_QUERY,
     BasePostgresBroker,
-    schema_lock_query,
 )
 from taskiq_pg._internal.retry import retry_delays
 from taskiq_pg._internal.tasks import cancel_and_wait
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.asyncpg.queries import (
     ADD_DELIVERY_COLUMNS_QUERY,
     CLAIM_MESSAGE_QUERY,
@@ -201,7 +201,7 @@ class AsyncpgBroker(BasePostgresBroker):
         if self._write_pool is None:
             self._write_pool = await asyncpg.create_pool(self.dsn, **self.write_kwargs)
         async with self._write_pool.acquire() as conn, conn.transaction():
-            await conn.execute(schema_lock_query(self.table_name))
+            await conn.execute(schema_lock_query("messages", self.table_name))
             status = await conn.fetchrow(
                 SCHEMA_STATUS_QUERY.format(table="$1", pending_index="$2", processing_index="$3"),
                 self.table_name,

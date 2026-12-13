@@ -6,7 +6,8 @@ from taskiq import TaskiqResult
 from taskiq.abc.serializer import TaskiqSerializer
 from taskiq.depends.progress_tracker import TaskProgress
 
-from taskiq_pg._internal.result_backend import BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.result_backend import SCHEMA_STATUS_QUERY, BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.exceptions import ResultIsMissingError
 from taskiq_pg.psycopg import queries
 
@@ -96,24 +97,42 @@ class PsycopgResultBackend(BasePostgresResultBackend):
         if self._database_pool.closed:
             await self._database_pool.open()
 
-        async with self._database_pool.connection() as connection, connection.cursor() as cursor:
+        async with (
+            self._database_pool.connection() as connection,
+            connection.transaction(),
+            connection.cursor() as cursor,
+        ):
+            await cursor.execute(schema_lock_query("results", self.table_name))
+            # psycopg quotes the names in DDL, so they are quoted here too
             await cursor.execute(
-                query=sql.SQL(queries.CREATE_TABLE_QUERY).format(
-                    sql.Identifier(self.table_name),
-                    sql.SQL(self.field_for_task_id),
-                ),
+                SCHEMA_STATUS_QUERY.format(table="quote_ident(%(table)s)", index="quote_ident(%(index)s)"),
+                {"table": self.table_name, "index": f"{self.table_name}_task_id_idx"},
             )
-            await cursor.execute(
-                query=sql.SQL(queries.ADD_PROGRESS_COLUMN_QUERY).format(
-                    sql.Identifier(self.table_name),
-                ),
-            )
-            await cursor.execute(
-                query=sql.SQL(queries.CREATE_INDEX_QUERY).format(
-                    sql.Identifier(self.table_name + "_task_id_idx"),
-                    sql.Identifier(self.table_name),
-                ),
-            )
+            status = await cursor.fetchone()
+            if status is None:
+                msg = "schema status query returned no row"
+                raise RuntimeError(msg)
+            has_table, has_progress_column, has_index = status
+            if not has_table:
+                await cursor.execute(
+                    query=sql.SQL(queries.CREATE_TABLE_QUERY).format(
+                        sql.Identifier(self.table_name),
+                        sql.SQL(self.field_for_task_id),
+                    ),
+                )
+            elif not has_progress_column:
+                await cursor.execute(
+                    query=sql.SQL(queries.ADD_PROGRESS_COLUMN_QUERY).format(
+                        sql.Identifier(self.table_name),
+                    ),
+                )
+            if not has_index:
+                await cursor.execute(
+                    query=sql.SQL(queries.CREATE_INDEX_QUERY).format(
+                        sql.Identifier(self.table_name + "_task_id_idx"),
+                        sql.Identifier(self.table_name),
+                    ),
+                )
 
     async def shutdown(self) -> None:
         """Close the connection pool (only if owned by this backend)."""

@@ -6,7 +6,8 @@ from taskiq.abc.serializer import TaskiqSerializer
 from taskiq.depends.progress_tracker import TaskProgress
 
 from taskiq_pg import exceptions
-from taskiq_pg._internal.result_backend import BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.result_backend import SCHEMA_STATUS_QUERY, BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.aiopg import queries
 
 
@@ -92,24 +93,39 @@ class AiopgResultBackend(BasePostgresResultBackend):
                 )
 
             async with self._database_pool.acquire() as connection, connection.cursor() as cursor:
-                await cursor.execute(
-                    queries.CREATE_TABLE_QUERY.format(
-                        self.table_name,
-                        self.field_for_task_id,
-                    ),
-                )
-                await cursor.execute(
-                    queries.ADD_PROGRESS_COLUMN_QUERY.format(
-                        self.table_name,
-                        self.field_for_task_id,
-                    ),
-                )
-                await cursor.execute(
-                    queries.CREATE_INDEX_QUERY.format(
-                        self.table_name,
-                        self.table_name,
-                    ),
-                )
+                # aiopg connections are always in autocommit mode, so the transaction is explicit.
+                await cursor.execute("BEGIN")
+                try:
+                    await cursor.execute(schema_lock_query("results", self.table_name))
+                    await cursor.execute(
+                        SCHEMA_STATUS_QUERY.format(table="%(table)s", index="%(index)s"),
+                        {"table": self.table_name, "index": f"{self.table_name}_task_id_idx"},
+                    )
+                    has_table, has_progress_column, has_index = await cursor.fetchone()
+                    if not has_table:
+                        await cursor.execute(
+                            queries.CREATE_TABLE_QUERY.format(
+                                self.table_name,
+                                self.field_for_task_id,
+                            ),
+                        )
+                    elif not has_progress_column:
+                        await cursor.execute(
+                            queries.ADD_PROGRESS_COLUMN_QUERY.format(
+                                self.table_name,
+                            ),
+                        )
+                    if not has_index:
+                        await cursor.execute(
+                            queries.CREATE_INDEX_QUERY.format(
+                                self.table_name,
+                                self.table_name,
+                            ),
+                        )
+                except BaseException:
+                    await cursor.execute("ROLLBACK")
+                    raise
+                await cursor.execute("COMMIT")
         except Exception as error:
             raise exceptions.DatabaseConnectionError(str(error)) from error
 

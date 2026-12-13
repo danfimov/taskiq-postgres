@@ -15,10 +15,10 @@ from taskiq_pg._internal.broker import (
     POLL_NOW,
     SCHEMA_STATUS_QUERY,
     BasePostgresBroker,
-    schema_lock_query,
 )
 from taskiq_pg._internal.retry import retry_delays
 from taskiq_pg._internal.tasks import cancel_and_wait
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.psycopg.queries import (
     ADD_DELIVERY_COLUMNS_QUERY,
     CLAIM_MESSAGE_QUERY,
@@ -222,7 +222,7 @@ class PsycopgBroker(BasePostgresBroker):
             connection.transaction(),
             connection.cursor() as cursor,
         ):
-            await cursor.execute(schema_lock_query(self.table_name))
+            await cursor.execute(schema_lock_query("messages", self.table_name))
             # psycopg quotes the names in DDL, so they are quoted here too
             await cursor.execute(
                 SCHEMA_STATUS_QUERY.format(

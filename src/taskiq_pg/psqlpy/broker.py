@@ -16,10 +16,10 @@ from taskiq_pg._internal.broker import (
     POLL_NOW,
     SCHEMA_STATUS_QUERY,
     BasePostgresBroker,
-    schema_lock_query,
 )
 from taskiq_pg._internal.retry import retry_delays
 from taskiq_pg._internal.tasks import cancel_and_wait, run_until_first_done
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.psqlpy.queries import (
     ADD_DELIVERY_COLUMNS_QUERY,
     CLAIM_MESSAGE_QUERY,
@@ -134,7 +134,7 @@ class PSQLPyBroker(BasePostgresBroker):
 
         # create messages table if it doesn't exist
         async with self._write_pool.acquire() as conn, conn.transaction() as transaction:
-            await transaction.execute(schema_lock_query(self.table_name))
+            await transaction.execute(schema_lock_query("messages", self.table_name))
             result = await transaction.fetch(
                 SCHEMA_STATUS_QUERY.format(table="$1", pending_index="$2", processing_index="$3"),
                 [self.table_name, f"{self.table_name}_pending_idx", f"{self.table_name}_processing_idx"],

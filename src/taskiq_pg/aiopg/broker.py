@@ -12,10 +12,10 @@ from taskiq_pg._internal.broker import (
     POLL_NOW,
     SCHEMA_STATUS_QUERY,
     BasePostgresBroker,
-    schema_lock_query,
 )
 from taskiq_pg._internal.retry import retry_delays
 from taskiq_pg._internal.tasks import cancel_and_wait, run_until_first_done
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.aiopg.queries import (
     ADD_DELIVERY_COLUMNS_QUERY,
     CLAIM_MESSAGE_QUERY,
@@ -202,7 +202,7 @@ class AiopgBroker(BasePostgresBroker):
             # aiopg connections are always in autocommit mode, so the transaction is explicit.
             await cursor.execute("BEGIN")
             try:
-                await cursor.execute(schema_lock_query(self.table_name))
+                await cursor.execute(schema_lock_query("messages", self.table_name))
                 await cursor.execute(
                     SCHEMA_STATUS_QUERY.format(
                         table="%(table)s",
