@@ -6,7 +6,8 @@ from taskiq import TaskiqResult
 from taskiq.abc.serializer import TaskiqSerializer
 from taskiq.depends.progress_tracker import TaskProgress
 
-from taskiq_pg._internal.result_backend import BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.result_backend import SCHEMA_STATUS_QUERY, BasePostgresResultBackend, ReturnType
+from taskiq_pg._internal.utils import schema_lock_query
 from taskiq_pg.exceptions import ResultIsMissingError
 from taskiq_pg.psqlpy import queries
 
@@ -90,24 +91,33 @@ class PSQLPyResultBackend(BasePostgresResultBackend):
                 dsn=self.dsn,
                 **self.connect_kwargs,
             )
-        connection = await self._database_pool.connection()
-        await connection.execute(
-            querystring=queries.CREATE_TABLE_QUERY.format(
-                self.table_name,
-                self.field_for_task_id,
-            ),
-        )
-        await connection.execute(
-            querystring=queries.ADD_PROGRESS_COLUMN_QUERY.format(
-                self.table_name,
-            ),
-        )
-        await connection.execute(
-            querystring=queries.CREATE_INDEX_QUERY.format(
-                self.table_name,
-                self.table_name,
-            ),
-        )
+        async with self._database_pool.acquire() as connection, connection.transaction() as transaction:
+            await transaction.execute(schema_lock_query("results", self.table_name))
+            result = await transaction.fetch(
+                SCHEMA_STATUS_QUERY.format(table="$1", index="$2"),
+                [self.table_name, f"{self.table_name}_task_id_idx"],
+            )
+            status = result.result()[0]
+            if not status["has_table"]:
+                await transaction.execute(
+                    querystring=queries.CREATE_TABLE_QUERY.format(
+                        self.table_name,
+                        self.field_for_task_id,
+                    ),
+                )
+            elif not status["has_progress_column"]:
+                await transaction.execute(
+                    querystring=queries.ADD_PROGRESS_COLUMN_QUERY.format(
+                        self.table_name,
+                    ),
+                )
+            if not status["has_index"]:
+                await transaction.execute(
+                    querystring=queries.CREATE_INDEX_QUERY.format(
+                        self.table_name,
+                        self.table_name,
+                    ),
+                )
 
     async def shutdown(self) -> None:
         """Close the connection pool if it was created by this result backend."""
