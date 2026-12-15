@@ -24,8 +24,12 @@ Check PostgreSQL is running and accessible:
 
 
 Ensure user has `CREATE TABLE` permissions or manually create tables using provided schemas.
-A broker that does not own its table needs only `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it and `USAGE` on its
-id sequence, as long as the table and its indexes below exist:
+If the table and its indexes below exist, a role that does not own them needs only:
+
+- for a broker: `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table and `USAGE` on its id sequence;
+- for a result backend: `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the table.
+
+A schedule source also needs `CREATE` on the schema, even if its table exists.
 
 ```sql
 -- for broker
@@ -46,11 +50,11 @@ CREATE INDEX taskiq_messages_processing_idx ON taskiq_messages (claimed_at) WHER
 
 -- for result backend
 CREATE TABLE taskiq_results (
-    task_id UUID PRIMARY KEY,
+    task_id VARCHAR UNIQUE, -- the type must match field_for_task_id
     result BYTEA,
-    is_err BOOLEAN DEFAULT FALSE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    progress BYTEA
 );
+CREATE INDEX taskiq_results_task_id_idx ON taskiq_results USING HASH (task_id);
 
 -- for schedule source
 CREATE TABLE taskiq_schedules (
@@ -62,7 +66,8 @@ CREATE TABLE taskiq_schedules (
 );
 ```
 
-This is default schemas. So if you changed table names or other parameters, adjust accordingly.
+These are the default schemas. If you changed table names or other parameters, adjust them accordingly, including
+the index names: they must start with the table name. Keep the order of columns in the results table.
 
 ## Driver Import Errors
 
