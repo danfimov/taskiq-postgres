@@ -23,11 +23,11 @@ async def slow_to_cancel() -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("broker_class", "listener_method"),
+    ("broker_class", "listener_method", "lazy_listen"),
     [
-        (AsyncpgBroker, "_restore_listener"),
-        (PSQLPyBroker, "_consume_notifications"),
-        (AiopgBroker, "_consume_notifications"),
+        (AsyncpgBroker, "_restore_listener", True),
+        (PSQLPyBroker, "_consume_notifications", False),
+        (AiopgBroker, "_consume_notifications", False),
     ],
 )
 async def test_when_shutdown_is_cancelled__then_cancellation_is_propagated(
@@ -35,11 +35,14 @@ async def test_when_shutdown_is_cancelled__then_cancellation_is_propagated(
     monkeypatch: pytest.MonkeyPatch,
     broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
     listener_method: str,
+    lazy_listen: bool,
 ) -> None:
     # given
     broker = broker_class(dsn=pg_dsn)
     monkeypatch.setattr(broker, listener_method, slow_to_cancel)
     await broker.startup()
+    if lazy_listen:
+        await broker._ensure_listener()  # noqa: SLF001 - the restore task exists only once listening starts
     try:
         shutdown = asyncio.create_task(broker.shutdown())
         await asyncio.sleep(0.1)

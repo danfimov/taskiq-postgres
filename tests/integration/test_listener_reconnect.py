@@ -51,8 +51,9 @@ async def test_when_listen_connection_was_terminated__then_worker_received_next_
     listener = broker.listen()
     task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
+        await wait_for_new_listen_backend(connection, channel, set())
         original = await listen_backends(connection, channel)
-        assert original, "Broker should LISTEN on its channel after startup"
+        assert original, "Broker should LISTEN on its channel"
 
         # when
         await connection.execute("SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid", list(original))

@@ -6,7 +6,7 @@ import asyncpg
 import pytest
 from taskiq import BrokerMessage
 
-from tests.integration.test_listener_reconnect import listen_backends
+from tests.integration.test_listener_reconnect import listen_backends, wait_for_new_listen_backend
 
 from taskiq_pg.aiopg import AiopgBroker
 from taskiq_pg.asyncpg import AsyncpgBroker
@@ -88,6 +88,7 @@ async def test_when_keepalive_query_hangs__then_listener_reconnects(
     listener = broker.listen()
     task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
+        await wait_for_new_listen_backend(connection, channel, set())
         original = await listen_backends(connection, channel)
 
         assert original
@@ -127,6 +128,7 @@ async def _listen_backends_after_idle_period(
     listener = broker.listen()
     task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
+        await wait_for_new_listen_backend(connection, channel, set())
         original = await listen_backends(connection, channel)
         await asyncio.sleep(2.5)
         return original, await alive(connection, original)

@@ -44,6 +44,7 @@ class AsyncpgBroker(BasePostgresBroker):
     _owns_read_conn: bool
     _listener_task: asyncio.Task[None] | None = None
     _listener_disconnected: asyncio.Event
+    _listener_lock: asyncio.Lock
     _notify_tasks: set[asyncio.Task[None]]
 
     @tp.overload
@@ -157,8 +158,8 @@ class AsyncpgBroker(BasePostgresBroker):
             read_kwargs: Extra kwargs forwarded to `asyncpg.connect()`.
             write_kwargs: Extra kwargs forwarded to `asyncpg.create_pool()`.
             write_pool: An existing connection pool to reuse for writes.
-            read_connection: An existing connection to reuse for LISTEN.
-                Its lifecycle, including reconnection, remains the caller's responsibility.
+            read_connection: An existing connection to reuse for LISTEN, subscribed on the first
+                listen() call. Its lifecycle, including reconnection, remains the caller's responsibility.
             listen_keepalive_interval: How often, in seconds, to check the broker-owned LISTEN connection
                 with a query; None disables the check.
             listen_keepalive_timeout: How long, in seconds, to wait for the check before reconnecting.
@@ -191,10 +192,17 @@ class AsyncpgBroker(BasePostgresBroker):
             self._read_conn = read_connection
             self._owns_read_conn = False
 
+        self._listener_lock = asyncio.Lock()
         self._notify_tasks = set()
 
     async def startup(self) -> None:
-        """Initialize the broker."""
+        """
+        Initialize the broker.
+
+        The LISTEN connection is not opened here: it is set up on the first listen() call instead,
+        so a process that only produces messages (the scheduler) neither holds the connection
+        nor receives notifications into the queue.
+        """
         await super().startup()
         self._queue = asyncio.Queue()
         self._listener_disconnected = asyncio.Event()
@@ -226,8 +234,6 @@ class AsyncpgBroker(BasePostgresBroker):
                         table=self.table_name,
                     ),
                 )
-        await self._connect_listener()
-        self._listener_task = asyncio.create_task(self._restore_listener())
 
     async def shutdown(self) -> None:
         """Close all connections on shutdown."""
@@ -247,6 +253,19 @@ class AsyncpgBroker(BasePostgresBroker):
         if self._write_pool is not None and self._owns_write_pool:
             await self._write_pool.close()
             self._write_pool = None
+
+    async def _ensure_listener(self) -> None:
+        """
+        Open the LISTEN connection on the first listen() call and keep it restored afterwards.
+
+        Processes that never consume messages (the scheduler) never call listen(), so they
+        neither open the connection nor receive notifications.
+        """
+        async with self._listener_lock:
+            if self._listener_task is not None:
+                return
+            await self._connect_listener()
+            self._listener_task = asyncio.create_task(self._restore_listener())
 
     async def _connect_listener(self) -> None:
         """Restore LISTEN, creating and cleaning up broker-owned connections as needed."""
@@ -409,7 +428,8 @@ class AsyncpgBroker(BasePostgresBroker):
         """
         Listen to the channel.
 
-        Yields messages as they are received.
+        Yields messages as they are received. The LISTEN connection is opened on the first call,
+        not in startup(), so processes that only produce messages do not open it.
 
         :yields: AckableMessage instances.
         """
@@ -420,6 +440,7 @@ class AsyncpgBroker(BasePostgresBroker):
             msg = "Startup did not initialize the queue."
             raise ValueError(msg)
 
+        await self._ensure_listener()
         queue = self._queue
         loop = asyncio.get_running_loop()
         next_poll = loop.time()  # poll right away: messages may have been kicked while nobody listened

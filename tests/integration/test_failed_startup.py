@@ -11,12 +11,12 @@ from taskiq_pg.psycopg import PsycopgBroker
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("broker_class", "listener_setup"),
+    ("broker_class", "listener_setup", "lazy_listen"),
     [
-        (AsyncpgBroker, "_connect_listener"),
-        (PsycopgBroker, "_connect_listener"),
-        (PSQLPyBroker, "_start_listener"),
-        (AiopgBroker, "_connect_listener"),
+        (AsyncpgBroker, "_connect_listener", True),
+        (PsycopgBroker, "_connect_listener", False),
+        (PSQLPyBroker, "_start_listener", False),
+        (AiopgBroker, "_connect_listener", False),
     ],
 )
 async def test_when_startup_failed__then_shutdown_cleans_up_without_errors(
@@ -24,8 +24,9 @@ async def test_when_startup_failed__then_shutdown_cleans_up_without_errors(
     monkeypatch: pytest.MonkeyPatch,
     broker_class: type[tp.Any],
     listener_setup: str,
+    lazy_listen: bool,
 ) -> None:
-    # given: startup fails after the pool is created but before LISTEN is set up
+    # given: the pool is created, but setting up LISTEN fails
     broker = broker_class(dsn=pg_dsn, table_name=f"failed_{uuid.uuid4().hex[:12]}")
 
     async def unavailable(*_args: object) -> tp.NoReturn:
@@ -33,8 +34,14 @@ async def test_when_startup_failed__then_shutdown_cleans_up_without_errors(
         raise OSError(msg)
 
     monkeypatch.setattr(broker, listener_setup, unavailable)
-    with pytest.raises(OSError, match="unavailable"):
+    if lazy_listen:
+        # LISTEN is set up on the first listen() call, so startup succeeds and listening fails instead
         await broker.startup()
+        with pytest.raises(OSError, match="unavailable"):
+            await anext(broker.listen())
+    else:
+        with pytest.raises(OSError, match="unavailable"):
+            await broker.startup()
 
     # when / then
     await broker.shutdown()
