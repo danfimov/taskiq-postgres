@@ -22,6 +22,9 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = AiopgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    listener = broker.listen()
+    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
+    await wait_for_new_listen_backend(connection, channel, set())
     connect_listener = broker._connect_listener  # noqa: SLF001
     attempts = 0
 
@@ -35,8 +38,6 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
         return await connect_listener()
 
     monkeypatch.setattr(broker, "_connect_listener", temporarily_unavailable)
-    listener = broker.listen()
-    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
         original = await listen_backends(connection, channel)
 
@@ -73,6 +74,7 @@ async def test_when_supplied_read_connection_was_terminated__then_warning_is_log
     read_connection = await aiopg.connect(pg_dsn)
     broker = AiopgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel, read_connection=read_connection)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - subscribe before terminating, like a running worker
     try:
         with caplog.at_level("WARNING", logger="taskiq.aiopg_broker"):
             # when
@@ -100,6 +102,7 @@ async def test_when_shutdown_during_reconnect__then_reconnect_is_cancelled(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = AiopgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - the LISTEN connection exists only once listening starts
     connecting = asyncio.Event()
     cancelled = asyncio.Event()
 

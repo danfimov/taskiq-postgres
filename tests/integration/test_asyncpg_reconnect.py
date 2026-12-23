@@ -15,7 +15,7 @@ if tp.TYPE_CHECKING:
     from collections.abc import Callable
 
 
-async def wait_for_listener(broker: AsyncpgBroker, previous: asyncpg.Connection) -> None:
+async def wait_for_listener(broker: AsyncpgBroker, previous: asyncpg.Connection | None) -> None:
     """Wait for a new connection with a restored LISTEN subscription."""
 
     async def wait() -> None:
@@ -42,6 +42,9 @@ async def test_listener_receives_messages_after_connection_loss(
     """Resume receiving tasks after disconnection, including temporary database unavailability."""
     broker = AsyncpgBroker(dsn=pg_dsn, table_name=f"reconnect_{uuid.uuid4().hex}")
     await broker.startup()
+    listener = broker.listen()
+    consume = asyncio.create_task(anext(listener))
+    await wait_for_listener(broker, None)
     original = broker._read_conn  # noqa: SLF001
     assert original is not None
     connect = asyncpg.connect
@@ -66,16 +69,15 @@ async def test_listener_receives_messages_after_connection_loss(
             labels={},
         )
         await broker.kick(message)
-        listener = broker.listen()
-        try:
-            received = await asyncio.wait_for(anext(listener), timeout=5)
-            assert received.data == message.message
-            acknowledgement = received.ack()
-            assert acknowledgement is not None
-            await acknowledgement
-        finally:
-            await listener.aclose()
+        received = await asyncio.wait_for(consume, timeout=5)
+        assert received.data == message.message
+        acknowledgement = received.ack()
+        assert acknowledgement is not None
+        await acknowledgement
     finally:
+        consume.cancel()
+        await asyncio.gather(consume, return_exceptions=True)
+        await listener.aclose()
         await broker.shutdown()
 
 
@@ -88,6 +90,9 @@ async def test_shutdown_cancels_pending_reconnect(
     """Stop the broker during reconnection without leaving a background task."""
     broker = AsyncpgBroker(dsn=pg_dsn)
     await broker.startup()
+    listener = broker.listen()
+    consume = asyncio.create_task(anext(listener))
+    await wait_for_listener(broker, None)
     original = broker._read_conn  # noqa: SLF001
     assert original is not None
     connecting = asyncio.Event()
@@ -106,6 +111,9 @@ async def test_shutdown_cancels_pending_reconnect(
         await connection.execute("SELECT pg_terminate_backend($1)", original.get_server_pid())
         await asyncio.wait_for(connecting.wait(), timeout=5)
     finally:
+        consume.cancel()
+        await asyncio.gather(consume, return_exceptions=True)
+        await listener.aclose()
         await asyncio.wait_for(broker.shutdown(), timeout=5)
     assert cancelled.is_set()
 
@@ -119,6 +127,7 @@ async def test_listener_recovers_when_resubscription_fails(
     """Retry LISTEN after a subscription failure and close the failed connection."""
     broker = AsyncpgBroker(dsn=pg_dsn)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - the test reads the queue directly, without a worker
     original = broker._read_conn  # noqa: SLF001
     assert original is not None
     add_listener = asyncpg.Connection.add_listener
@@ -163,6 +172,7 @@ async def test_listener_keeps_retrying_after_unexpected_error(
     """Keep restoring LISTEN when a reconnect attempt fails with an error outside asyncpg."""
     broker = AsyncpgBroker(dsn=pg_dsn)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001
     original = broker._read_conn  # noqa: SLF001
     assert original is not None
     password = urlsplit(pg_dsn).password
@@ -202,6 +212,7 @@ async def test_when_supplied_read_connection_was_terminated__then_warning_is_log
     read_connection = await asyncpg.connect(pg_dsn)
     broker = AsyncpgBroker(dsn=pg_dsn, read_connection=read_connection)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - subscribe before terminating, like a running worker
     try:
         with caplog.at_level("WARNING", logger="taskiq.asyncpg_broker"):
             await connection.execute("SELECT pg_terminate_backend($1)", read_connection.get_server_pid())
@@ -226,6 +237,7 @@ async def test_when_supplied_read_connection_is_closed_after_shutdown__then_no_w
     read_connection = await asyncpg.connect(pg_dsn)
     broker = AsyncpgBroker(dsn=pg_dsn, read_connection=read_connection)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - LISTEN is subscribed on the supplied connection
     await broker.shutdown()
 
     with caplog.at_level("WARNING", logger="taskiq.asyncpg_broker"):

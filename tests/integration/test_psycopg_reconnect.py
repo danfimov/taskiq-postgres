@@ -22,6 +22,9 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = PsycopgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    listener = broker.listen()
+    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
+    await wait_for_new_listen_backend(connection, channel, set())
     connect_listener = broker._connect_listener  # noqa: SLF001
     attempts = 0
 
@@ -35,8 +38,6 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
         await connect_listener()
 
     monkeypatch.setattr(broker, "_connect_listener", temporarily_unavailable)
-    listener = broker.listen()
-    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
         original = await listen_backends(connection, channel)
 
@@ -74,6 +75,7 @@ async def test_when_supplied_read_connection_was_terminated__then_error_is_raise
     await broker.startup()
     listener = broker.listen()
     task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
+    await wait_for_new_listen_backend(connection, channel, set())
     try:
         original = await listen_backends(connection, channel)
 
@@ -102,7 +104,7 @@ async def test_when_broker_is_shut_down_while_listening__then_listener_stops_wit
     await broker.startup()
     listener = broker.listen()
     task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
-    await asyncio.sleep(0.2)
+    await asyncio.wait_for(wait_for_new_listen_backend(connection, channel, set()), timeout=5)
 
     # when
     await broker.shutdown()
@@ -125,6 +127,9 @@ async def test_when_broker_is_shut_down_during_reconnect__then_reconnect_stops(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = PsycopgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    listener = broker.listen()
+    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
+    await wait_for_new_listen_backend(connection, channel, set())
     attempts = 0
 
     async def unavailable() -> None:
@@ -135,8 +140,6 @@ async def test_when_broker_is_shut_down_during_reconnect__then_reconnect_stops(
         raise psycopg.OperationalError(msg)
 
     monkeypatch.setattr(broker, "_connect_listener", unavailable)
-    listener = broker.listen()
-    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     original = await listen_backends(connection, channel)
     await connection.execute("SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid", list(original))
 
