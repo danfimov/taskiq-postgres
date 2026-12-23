@@ -10,9 +10,18 @@ from tests.integration.test_listener_reconnect import listen_backends, wait_for_
 from taskiq_pg.aiopg import AiopgBroker
 from taskiq_pg.asyncpg import AsyncpgBroker
 from taskiq_pg.psqlpy import PSQLPyBroker
+from taskiq_pg.psycopg import PsycopgBroker
 
 
-BROKERS: list[type[AiopgBroker | AsyncpgBroker | PSQLPyBroker]] = [AsyncpgBroker, AiopgBroker, PSQLPyBroker]
+BROKERS: list[type[AiopgBroker | AsyncpgBroker | PSQLPyBroker | PsycopgBroker]] = [
+    AsyncpgBroker,
+    AiopgBroker,
+    PSQLPyBroker,
+    PsycopgBroker,
+]
+# psycopg reads notifications directly from the connection, so two listen() calls on one
+# broker would iterate it concurrently; the shared-connection check applies to queued brokers.
+BROKERS_WITH_QUEUE: list[type[AiopgBroker | AsyncpgBroker | PSQLPyBroker]] = [AsyncpgBroker, AiopgBroker, PSQLPyBroker]
 
 
 @pytest.mark.integration
@@ -20,7 +29,7 @@ BROKERS: list[type[AiopgBroker | AsyncpgBroker | PSQLPyBroker]] = [AsyncpgBroker
 async def test_when_only_messages_were_produced__then_no_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
-    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
+    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker | PsycopgBroker],
 ) -> None:
     """A producer-only process (the scheduler) must not hold a LISTEN connection or receive notifications."""
     # given
@@ -43,9 +52,9 @@ async def test_when_only_messages_were_produced__then_no_listen_connection_is_op
         assert not await listen_backends(connection, channel)
 
         # and no notification accumulated in the queue, since nothing was ever subscribed
-        queue = broker._queue  # noqa: SLF001
-        assert queue is not None
-        assert queue.empty()
+        queue = getattr(broker, "_queue", None)  # noqa: SLF001 - psycopg has no queue
+        if queue is not None:
+            assert queue.empty()
     finally:
         await broker.shutdown()
 
@@ -55,7 +64,7 @@ async def test_when_only_messages_were_produced__then_no_listen_connection_is_op
 async def test_when_listen_was_called__then_the_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
-    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
+    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker | PsycopgBroker],
 ) -> None:
     """listen() opens the connection that startup() used to open eagerly, and messages flow through it."""
     # given
@@ -70,7 +79,7 @@ async def test_when_listen_was_called__then_the_listen_connection_is_opened(
 
         # then
         assert getattr(broker, "_read_conn", None) is not None or getattr(broker, "_listener", None) is not None  # noqa: SLF001
-        assert broker._listener_task is not None  # noqa: SLF001
+        assert getattr(broker, "_listener_task", None) is not None or getattr(broker, "_listener_started", False)  # noqa: SLF001
         message = BrokerMessage(
             task_id=uuid.uuid4().hex,
             task_name="example:lazy",
@@ -88,7 +97,7 @@ async def test_when_listen_was_called__then_the_listen_connection_is_opened(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("broker_class", BROKERS)
+@pytest.mark.parametrize("broker_class", BROKERS_WITH_QUEUE)
 async def test_when_listen_is_called_twice__then_a_single_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,

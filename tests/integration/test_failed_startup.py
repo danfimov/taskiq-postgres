@@ -14,7 +14,7 @@ from taskiq_pg.psycopg import PsycopgBroker
     ("broker_class", "listener_setup", "lazy_listen"),
     [
         (AsyncpgBroker, "_connect_listener", True),
-        (PsycopgBroker, "_connect_listener", False),
+        (PsycopgBroker, "_connect_listener", True),
         (PSQLPyBroker, "_start_listener", True),
         (AiopgBroker, "_connect_listener", True),
     ],

@@ -53,6 +53,8 @@ class PsycopgBroker(BasePostgresBroker):
     _owns_write_pool: bool
     _owns_read_conn: bool
     _closing: bool = False
+    _listener_started: bool = False
+    _listener_lock: asyncio.Lock
     _unanswered_keepalive: asyncio.Task[None] | None = None
 
     @tp.overload
@@ -166,8 +168,8 @@ class PsycopgBroker(BasePostgresBroker):
             read_kwargs: Extra kwargs forwarded to `AsyncConnection.connect()`.
             write_kwargs: Extra kwargs forwarded to `AsyncConnectionPool()`.
             write_pool: An existing connection pool to reuse for writes.
-            read_connection: An existing connection to reuse for LISTEN.
-                Its lifecycle, including reconnection, remains the caller's responsibility.
+            read_connection: An existing connection to reuse for LISTEN, subscribed on the first
+                listen() call. Its lifecycle, including reconnection, remains the caller's responsibility.
             listen_keepalive_interval: How often, in seconds, to check the broker-owned LISTEN connection
                 with a query; None disables the check.
             listen_keepalive_timeout: How long, in seconds, to wait for the check before reconnecting.
@@ -200,10 +202,17 @@ class PsycopgBroker(BasePostgresBroker):
             self._read_conn = read_connection
             self._owns_read_conn = False
 
+        self._listener_lock = asyncio.Lock()
         self._notify_tasks: set[asyncio.Task[None]] = set()
 
     async def startup(self) -> None:
-        """Initialize the broker."""
+        """
+        Initialize the broker.
+
+        The LISTEN connection is not opened here: it is set up on the first listen() call instead,
+        so a process that only produces messages (the scheduler) neither holds the connection
+        nor receives notifications.
+        """
         await super().startup()
         self._closing = False
 
@@ -262,11 +271,22 @@ class PsycopgBroker(BasePostgresBroker):
                     ),
                 )
 
-        if self._owns_read_conn:
-            await self._connect_listener()
-        else:
-            await self._read_conn.execute(sql.SQL("LISTEN {}").format(sql.Identifier(self.channel_name)))
-            self._notifies_iter = self._read_conn.notifies()
+    async def _ensure_listener(self) -> None:
+        """
+        Open the LISTEN connection on the first listen() call.
+
+        Processes that never consume messages (the scheduler) never call listen(), so they
+        neither open the connection nor subscribe to the channel.
+        """
+        async with self._listener_lock:
+            if self._listener_started:
+                return
+            if self._owns_read_conn:
+                await self._connect_listener()
+            else:
+                await self._read_conn.execute(sql.SQL("LISTEN {}").format(sql.Identifier(self.channel_name)))
+                self._notifies_iter = self._read_conn.notifies()
+            self._listener_started = True
 
     async def _connect_listener(self) -> None:
         """Open the broker-owned read connection and LISTEN on the channel."""
@@ -472,10 +492,12 @@ class PsycopgBroker(BasePostgresBroker):
         """
         Listen to the channel.
 
-        Yields messages as they are received.
+        Yields messages as they are received. The LISTEN connection is opened on the first call,
+        not in startup(), so processes that only produce messages do not open it.
 
         :yields: AckableMessage instances.
         """
+        await self._ensure_listener()
         async for payload in self._listen_context():
             if payload == POLL_NOW:
                 await self._release_stale_messages()
