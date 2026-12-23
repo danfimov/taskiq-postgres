@@ -27,7 +27,7 @@ async def slow_to_cancel() -> None:
     [
         (AsyncpgBroker, "_restore_listener", True),
         (PSQLPyBroker, "_consume_notifications", False),
-        (AiopgBroker, "_consume_notifications", False),
+        (AiopgBroker, "_consume_notifications", True),
     ],
 )
 async def test_when_shutdown_is_cancelled__then_cancellation_is_propagated(

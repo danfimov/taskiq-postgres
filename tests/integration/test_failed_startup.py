@@ -16,7 +16,7 @@ from taskiq_pg.psycopg import PsycopgBroker
         (AsyncpgBroker, "_connect_listener", True),
         (PsycopgBroker, "_connect_listener", False),
         (PSQLPyBroker, "_start_listener", False),
-        (AiopgBroker, "_connect_listener", False),
+        (AiopgBroker, "_connect_listener", True),
     ],
 )
 async def test_when_startup_failed__then_shutdown_cleans_up_without_errors(

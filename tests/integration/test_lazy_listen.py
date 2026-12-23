@@ -7,18 +7,24 @@ from taskiq import BrokerMessage
 
 from tests.integration.test_listener_reconnect import listen_backends, wait_for_new_listen_backend
 
+from taskiq_pg.aiopg import AiopgBroker
 from taskiq_pg.asyncpg import AsyncpgBroker
 
 
+BROKERS: list[type[AiopgBroker | AsyncpgBroker]] = [AsyncpgBroker, AiopgBroker]
+
+
 @pytest.mark.integration
+@pytest.mark.parametrize("broker_class", BROKERS)
 async def test_when_only_messages_were_produced__then_no_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
+    broker_class: type[AiopgBroker | AsyncpgBroker],
 ) -> None:
     """A producer-only process (the scheduler) must not hold a LISTEN connection or receive notifications."""
     # given
     channel = f"lazy_{uuid.uuid4().hex}"
-    broker = AsyncpgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
+    broker = broker_class(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
     try:
         # when: messages are kicked, like the scheduler kicks scheduled tasks
@@ -44,14 +50,16 @@ async def test_when_only_messages_were_produced__then_no_listen_connection_is_op
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("broker_class", BROKERS)
 async def test_when_listen_was_called__then_the_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
+    broker_class: type[AiopgBroker | AsyncpgBroker],
 ) -> None:
     """listen() opens the connection that startup() used to open eagerly, and messages flow through it."""
     # given
     channel = f"lazy_{uuid.uuid4().hex}"
-    broker = AsyncpgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
+    broker = broker_class(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
     listener = broker.listen()
     consume = asyncio.create_task(anext(listener))
@@ -79,14 +87,16 @@ async def test_when_listen_was_called__then_the_listen_connection_is_opened(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("broker_class", BROKERS)
 async def test_when_listen_is_called_twice__then_a_single_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
+    broker_class: type[AiopgBroker | AsyncpgBroker],
 ) -> None:
     """Concurrent listen() calls share one LISTEN connection instead of racing to open their own."""
     # given
     channel = f"lazy_{uuid.uuid4().hex}"
-    broker = AsyncpgBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
+    broker = broker_class(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
     first = asyncio.create_task(anext(broker.listen()))
     second = asyncio.create_task(anext(broker.listen()))

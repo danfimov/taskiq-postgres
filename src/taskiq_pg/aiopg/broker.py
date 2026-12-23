@@ -43,6 +43,7 @@ class AiopgBroker(BasePostgresBroker):
     _owns_write_pool: bool
     _owns_read_conn: bool
     _listener_task: asyncio.Task[None] | None = None
+    _listener_lock: asyncio.Lock
     _notify_tasks: set[asyncio.Task[None]]
 
     @tp.overload
@@ -156,8 +157,8 @@ class AiopgBroker(BasePostgresBroker):
             read_kwargs: Extra kwargs forwarded to `aiopg.connect()`.
             write_kwargs: Extra kwargs forwarded to `aiopg.create_pool()`.
             write_pool: An existing connection pool to reuse for writes.
-            read_connection: An existing connection to reuse for LISTEN.
-                Its lifecycle, including reconnection, remains the caller's responsibility.
+            read_connection: An existing connection to reuse for LISTEN, subscribed on the first
+                listen() call. Its lifecycle, including reconnection, remains the caller's responsibility.
             listen_keepalive_interval: How often, in seconds, to check the broker-owned LISTEN connection
                 with a query; None disables the check.
             listen_keepalive_timeout: How long, in seconds, to wait for the check before reconnecting.
@@ -190,10 +191,17 @@ class AiopgBroker(BasePostgresBroker):
             self._read_conn = read_connection
             self._owns_read_conn = False
 
+        self._listener_lock = asyncio.Lock()
         self._notify_tasks = set()
 
     async def startup(self) -> None:
-        """Initialize the broker."""
+        """
+        Initialize the broker.
+
+        The LISTEN connection is not opened here: it is set up on the first listen() call instead,
+        so a process that only produces messages (the scheduler) neither holds the connection
+        nor receives notifications into the queue.
+        """
         await super().startup()
         self._queue = asyncio.Queue()
         if self._write_pool is None:
@@ -238,14 +246,10 @@ class AiopgBroker(BasePostgresBroker):
                 await cursor.execute("ROLLBACK")
                 raise
             await cursor.execute("COMMIT")
-        if self._owns_read_conn:
-            self._read_conn = await self._connect_listener()
-        elif self._read_conn is not None:
-            await self._execute(self._read_conn, f"LISTEN {self.channel_name}")
-        self._listener_task = asyncio.create_task(self._consume_notifications())
 
     async def shutdown(self) -> None:
         """Close all connections on shutdown."""
+        was_listening = self._listener_task is not None
         if self._listener_task is not None:
             await cancel_and_wait(self._listener_task)
             self._listener_task = None
@@ -256,12 +260,28 @@ class AiopgBroker(BasePostgresBroker):
             if self._owns_read_conn:
                 await self._read_conn.close()
                 self._read_conn = None
-            elif not self._read_conn.closed:
+            elif was_listening and not self._read_conn.closed:
                 await self._execute(self._read_conn, f"UNLISTEN {self.channel_name}")
         if self._write_pool is not None and self._owns_write_pool:
             self._write_pool.close()
             await self._write_pool.wait_closed()
             self._write_pool = None
+
+    async def _ensure_listener(self) -> None:
+        """
+        Open the LISTEN connection on the first listen() call and keep it restored afterwards.
+
+        Processes that never consume messages (the scheduler) never call listen(), so they
+        neither open the connection nor receive notifications.
+        """
+        async with self._listener_lock:
+            if self._listener_task is not None:
+                return
+            if self._owns_read_conn:
+                self._read_conn = await self._connect_listener()
+            elif self._read_conn is not None:
+                await self._execute(self._read_conn, f"LISTEN {self.channel_name}")
+            self._listener_task = asyncio.create_task(self._consume_notifications())
 
     @staticmethod
     async def _execute(conn: aiopg.Connection, query: str) -> None:
@@ -389,7 +409,8 @@ class AiopgBroker(BasePostgresBroker):
         """
         Listen to the channel.
 
-        Yields messages as they are received.
+        Yields messages as they are received. The LISTEN connection is opened on the first call,
+        not in startup(), so processes that only produce messages do not open it.
 
         :yields: AckableMessage instances.
         """
@@ -400,6 +421,7 @@ class AiopgBroker(BasePostgresBroker):
             msg = "Startup did not initialize the queue."
             raise ValueError(msg)
 
+        await self._ensure_listener()
         queue = self._queue
         loop = asyncio.get_running_loop()
         next_poll = loop.time()  # poll right away: messages may have been kicked while nobody listened
