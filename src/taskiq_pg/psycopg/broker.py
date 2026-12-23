@@ -279,6 +279,9 @@ class PsycopgBroker(BasePostgresBroker):
         neither open the connection nor subscribe to the channel.
         """
         async with self._listener_lock:
+            if self._is_closing():
+                msg = "Broker is shutting down"
+                raise RuntimeError(msg)
             if self._listener_started:
                 return
             if self._owns_read_conn:
@@ -346,6 +349,10 @@ class PsycopgBroker(BasePostgresBroker):
     async def shutdown(self) -> None:
         """Close all connections on shutdown."""
         self._closing = True
+        async with self._listener_lock:
+            # Wait for an in-flight _ensure_listener(); _closing above makes a
+            # new one bail out, so the connection it opens is closed below.
+            pass
         for task in list(self._notify_tasks):
             await cancel_and_wait(task)
         await super().shutdown()

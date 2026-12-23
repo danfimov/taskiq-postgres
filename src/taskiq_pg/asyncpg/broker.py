@@ -45,6 +45,7 @@ class AsyncpgBroker(BasePostgresBroker):
     _listener_task: asyncio.Task[None] | None = None
     _listener_disconnected: asyncio.Event
     _listener_lock: asyncio.Lock
+    _shutting_down: bool = False
     _notify_tasks: set[asyncio.Task[None]]
 
     @tp.overload
@@ -204,6 +205,7 @@ class AsyncpgBroker(BasePostgresBroker):
         nor receives notifications into the queue.
         """
         await super().startup()
+        self._shutting_down = False
         self._queue = asyncio.Queue()
         self._listener_disconnected = asyncio.Event()
         if self._write_pool is None:
@@ -237,6 +239,10 @@ class AsyncpgBroker(BasePostgresBroker):
 
     async def shutdown(self) -> None:
         """Close all connections on shutdown."""
+        async with self._listener_lock:
+            # Wait for an in-flight _ensure_listener() and bar any new one, so a
+            # connection it opens is closed below instead of leaking past shutdown.
+            self._shutting_down = True
         if self._listener_task is not None:
             await cancel_and_wait(self._listener_task)
             self._listener_task = None
@@ -262,6 +268,9 @@ class AsyncpgBroker(BasePostgresBroker):
         neither open the connection nor receive notifications.
         """
         async with self._listener_lock:
+            if self._shutting_down:
+                msg = "Broker is shutting down"
+                raise RuntimeError(msg)
             if self._listener_task is not None:
                 return
             await self._connect_listener()
