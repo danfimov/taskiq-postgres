@@ -9,9 +9,10 @@ from tests.integration.test_listener_reconnect import listen_backends, wait_for_
 
 from taskiq_pg.aiopg import AiopgBroker
 from taskiq_pg.asyncpg import AsyncpgBroker
+from taskiq_pg.psqlpy import PSQLPyBroker
 
 
-BROKERS: list[type[AiopgBroker | AsyncpgBroker]] = [AsyncpgBroker, AiopgBroker]
+BROKERS: list[type[AiopgBroker | AsyncpgBroker | PSQLPyBroker]] = [AsyncpgBroker, AiopgBroker, PSQLPyBroker]
 
 
 @pytest.mark.integration
@@ -19,7 +20,7 @@ BROKERS: list[type[AiopgBroker | AsyncpgBroker]] = [AsyncpgBroker, AiopgBroker]
 async def test_when_only_messages_were_produced__then_no_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
-    broker_class: type[AiopgBroker | AsyncpgBroker],
+    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
 ) -> None:
     """A producer-only process (the scheduler) must not hold a LISTEN connection or receive notifications."""
     # given
@@ -54,7 +55,7 @@ async def test_when_only_messages_were_produced__then_no_listen_connection_is_op
 async def test_when_listen_was_called__then_the_listen_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
-    broker_class: type[AiopgBroker | AsyncpgBroker],
+    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
 ) -> None:
     """listen() opens the connection that startup() used to open eagerly, and messages flow through it."""
     # given
@@ -68,7 +69,7 @@ async def test_when_listen_was_called__then_the_listen_connection_is_opened(
         await wait_for_new_listen_backend(connection, channel, set())
 
         # then
-        assert broker._read_conn is not None  # noqa: SLF001
+        assert getattr(broker, "_read_conn", None) is not None or getattr(broker, "_listener", None) is not None  # noqa: SLF001
         assert broker._listener_task is not None  # noqa: SLF001
         message = BrokerMessage(
             task_id=uuid.uuid4().hex,
@@ -91,7 +92,7 @@ async def test_when_listen_was_called__then_the_listen_connection_is_opened(
 async def test_when_listen_is_called_twice__then_a_single_connection_is_opened(
     pg_dsn: str,
     connection: asyncpg.Connection,
-    broker_class: type[AiopgBroker | AsyncpgBroker],
+    broker_class: type[AiopgBroker | AsyncpgBroker | PSQLPyBroker],
 ) -> None:
     """Concurrent listen() calls share one LISTEN connection instead of racing to open their own."""
     # given
@@ -104,7 +105,7 @@ async def test_when_listen_is_called_twice__then_a_single_connection_is_opened(
         await wait_for_new_listen_backend(connection, channel, set())
 
         # when / then: both consumers run against the one connection opened by the first caller
-        assert broker._read_conn is not None  # noqa: SLF001
+        assert getattr(broker, "_read_conn", None) is not None or getattr(broker, "_listener", None) is not None  # noqa: SLF001
         assert len(await listen_backends(connection, channel)) == 1
 
         message = BrokerMessage(

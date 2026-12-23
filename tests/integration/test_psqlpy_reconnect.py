@@ -22,6 +22,9 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = PSQLPyBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    listener = broker.listen()
+    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
+    await wait_for_new_listen_backend(connection, channel, set())
     start_listener = broker._start_listener  # noqa: SLF001
     attempts = 0
 
@@ -35,8 +38,6 @@ async def test_when_reconnect_attempts_fail__then_listener_keeps_retrying(
         return await start_listener()
 
     monkeypatch.setattr(broker, "_start_listener", temporarily_unavailable)
-    listener = broker.listen()
-    task: asyncio.Task[tp.Any] = asyncio.create_task(listener.__anext__())
     try:
         original = await listen_backends(connection, channel)
 
@@ -72,6 +73,7 @@ async def test_when_shutdown_during_reconnect__then_reconnect_is_cancelled(
     channel = f"reconnect_{uuid.uuid4().hex}"
     broker = PSQLPyBroker(dsn=pg_dsn, channel_name=channel, table_name=channel)
     await broker.startup()
+    await broker._ensure_listener()  # noqa: SLF001 - the LISTEN connection exists only once listening starts
     connecting = asyncio.Event()
     cancelled = asyncio.Event()
 

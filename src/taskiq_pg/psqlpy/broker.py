@@ -60,6 +60,7 @@ class PSQLPyBroker(BasePostgresBroker):
     _write_pool: psqlpy.ConnectionPool
     _listener: psqlpy.Listener
     _listener_task: asyncio.Task[None] | None = None
+    _listener_lock: asyncio.Lock
     _queue: asyncio.Queue
     _owns_write_pool: bool
     _notify_tasks: set[asyncio.Task[None]]
@@ -83,7 +84,7 @@ class PSQLPyBroker(BasePostgresBroker):
         """
         Construct a new PSQLPyBroker.
 
-        The broker LISTENs on a connection from the write pool.
+        The broker LISTENs on a connection from the write pool, on the first listen() call.
 
         Args:
             dsn: PostgreSQL connection string or callable.
@@ -120,10 +121,17 @@ class PSQLPyBroker(BasePostgresBroker):
             self._write_pool = write_pool
             self._owns_write_pool = False
 
+        self._listener_lock = asyncio.Lock()
         self._notify_tasks = set()
 
     async def startup(self) -> None:
-        """Initialize the broker."""
+        """
+        Initialize the broker.
+
+        The LISTEN connection is not opened here: it is set up on the first listen() call instead,
+        so a process that only produces messages (the scheduler) neither holds the connection
+        nor receives notifications into the queue.
+        """
         await super().startup()
 
         if self._owns_write_pool:
@@ -158,9 +166,18 @@ class PSQLPyBroker(BasePostgresBroker):
 
         self._queue = asyncio.Queue()
 
-        # listen to notification channel
-        self._listener = await self._start_listener()
-        self._listener_task = asyncio.create_task(self._consume_notifications())
+    async def _ensure_listener(self) -> None:
+        """
+        Open the LISTEN connection on the first listen() call and keep it restored afterwards.
+
+        Processes that never consume messages (the scheduler) never call listen(), so they
+        neither open the connection nor receive notifications.
+        """
+        async with self._listener_lock:
+            if self._listener_task is not None:
+                return
+            self._listener = await self._start_listener()
+            self._listener_task = asyncio.create_task(self._consume_notifications())
 
     async def shutdown(self) -> None:
         """Close all connections on shutdown."""
@@ -326,10 +343,12 @@ class PSQLPyBroker(BasePostgresBroker):
         """
         Listen to the channel.
 
-        Yields messages as they are received.
+        Yields messages as they are received. The LISTEN connection is opened on the first call,
+        not in startup(), so processes that only produce messages do not open it.
 
         :yields: AckableMessage instances.
         """
+        await self._ensure_listener()
         loop = asyncio.get_running_loop()
         next_poll = loop.time()  # poll right away: messages may have been kicked while nobody listened
         while True:

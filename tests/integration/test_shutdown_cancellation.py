@@ -26,7 +26,7 @@ async def slow_to_cancel() -> None:
     ("broker_class", "listener_method", "lazy_listen"),
     [
         (AsyncpgBroker, "_restore_listener", True),
-        (PSQLPyBroker, "_consume_notifications", False),
+        (PSQLPyBroker, "_consume_notifications", True),
         (AiopgBroker, "_consume_notifications", True),
     ],
 )
